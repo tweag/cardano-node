@@ -1,35 +1,48 @@
-{-# LANGUAGE DeriveFunctor #-}
-{-# LANGUAGE DeriveFoldable #-}
-{-# LANGUAGE DeriveTraversable #-}
-{-# LANGUAGE RankNTypes #-}
-{-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE GADTs #-}
+{-# OPTIONS_GHC -Wno-orphans #-}
+
 {-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
+{-# LANGUAGE TypeSynonymInstances #-}
 
 module Main (main) where
 
-import           Prelude hiding (lookup)
-
-import           Control.Error.Util (failWith)
-import           Control.Monad.Except (ExceptT(), runExceptT, throwError, MonadError(..))
-import           Control.Monad.IO.Class (MonadIO(..), liftIO)
-import           Data.Aeson (eitherDecode, FromJSON(..), ToJSON(..))
+import           Control.Monad (unless)
+import           Data.Aeson (eitherDecode)
 import           Data.Aeson.Encode.Pretty (encodePretty)
 import qualified Data.ByteString.Lazy as BS
-import           Data.Char (isDigit)
-import           Data.Function (on)
-import           Data.Proxy
-import           Data.List (groupBy)
+import           Data.Foldable (fold)
+import           Data.Ord (comparing)
 import qualified ExitCodes as Exit
 import           Options.Applicative
--- import           Ouroboros.Consensus.Byron.Ledger.Block
-import           Test.Consensus.Genesis.ShrinkIndex
 import           System.Environment (getArgs)
-import           System.IO (hPutStr, hPutStrLn, stderr)
+import           System.IO (hPutStrLn, stderr)
+
+import           Cardano.Protocol.Crypto (StandardCrypto)
+import           Ouroboros.Consensus.Block (blockPoint)
+import           Ouroboros.Consensus.Cardano (CardanoBlock)
+import           Ouroboros.Consensus.Cardano.Condense ()
+import           Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
+
+import           IssueTestBlock ()
+
+import           StateViewUnavailable (handleStateViewUnavailable,
+                   makeConformanceShrinkTree)
+import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
+import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
+import           Test.Consensus.Genesis.ShrinkIndex (ShrinkIndex, path)
+import           Test.Consensus.Genesis.TestSuite (at, getTest)
+import qualified Test.Consensus.Genesis.TestSuite.All as All
 import           Test.Consensus.OrphanInstances ()
--- import           Test.Consensus.PointSchedule (GenesisTest, PointSchedule)
-import           Test.QuickCheck (Arbitrary(..))
-import           Text.Read (readEither)
+import           Test.Consensus.Serialize (ReifiedTestCase (..), Seed (..))
+import           Test.QuickCheck (Args (..), stdArgs)
+import           Test.QuickCheck.Gen (unGen)
+
+-- | Required by 'All.testSuite'. Duplicated from @conformance-test-runner@.
+-- TODO: move to a shared location.
+instance Ord (CardanoBlock StandardCrypto) where
+  compare = comparing blockPoint
 
 nameString, versionString :: String
 nameString    = "conformance-test-viewer"
@@ -39,14 +52,9 @@ versionString = "v0.0"
 
 data Options = Options
   { optInputPath    :: Maybe FilePath -- ^ Where to read input (default stdin)
-  , optShrinkIndex  :: ShrinkIndex    -- ^ Which shrink of the input to analyze
+  , optShrinkIndex  :: Maybe ShrinkIndex -- ^ Which shrink of the input to analyze
   , optOutputPath   :: Maybe FilePath -- ^ Where to write output (default stdout)
-  , optMode         :: Mode
-  } deriving (Eq, Show)
-
-data Mode
-  = ShowDescendant
-  deriving (Eq, Show)
+  }
 
 options :: ParserInfo Options
 options = info
@@ -62,47 +70,67 @@ optionParser = Options
   <$> (optional $ argument str
     (mconcat
         [ metavar "FILE_PATH"
-        , help "File path for the test case file (JSON)"
+        , help "File path for the test case file (JSON); defaults to stdin"
         ]))
-  <*> (option (eitherReader parseShrinkIndexOption)
-    (long "shrink-index" <> mconcat
-        [ short 'i'
+  <*> (optional $ fmap path $ option auto
+    (mconcat
+        [ long "shrink-index"
+        , short 'i'
         , metavar "SHRINK_INDEX"
-        , value (path [])
-        , help "An index pointing to a shrunken test case"
+        , help "An index pointing to a shrunk test case"
         ]))
   <*> (optional $ option str
     (long "output" <> mconcat
         [ metavar "FILE_PATH"
         , help "File path for writing output"
         ]))
-  <*> pure ShowDescendant
 
 
 
 main :: IO ()
-main = do
+main = flip handleStateViewUnavailable (do
+    hPutStrLn stderr "The test's shrinker inspected the StateView, which is unavailable"
+    Exit.exitWithStatus Exit.InternalError) $ do
   args <- getArgs
   opts <- getOptions args
 
-  result <- runExceptT $ do
-    testCase <- getInputTestCase $ optInputPath opts
-    shrinkResult <- analyzeShrinkTree (optMode opts) (optShrinkIndex opts) testCase
-    writeOutputTestCase (optOutputPath opts) shrinkResult
-
-  case result of
-    Right () -> pure ()
+  input <- maybe BS.getContents BS.readFile $ optInputPath opts
+  rtc <- case eitherDecode @(ReifiedTestCase All.TestKey) input of
     Left err -> do
-      hPutStr stderr (err <> "\n")
+      hPutStrLn stderr $ "Failed to parse test file: " <> err
       Exit.exitWithStatus Exit.BadUsage
+    Right rtc' -> pure rtc'
 
+  let ct :: ConformanceTest (CardanoBlock StandardCrypto)
+      ct = getTest $ at All.testSuite (rtcTestKey rtc)
 
+  unless (rtcTestVersion rtc == ctVersion ct) $ do
+    hPutStrLn stderr $ mconcat
+      [ "Test version mismatch for ", show (rtcTestKey rtc), ": "
+      , "test file has ", show (rtcTestVersion rtc), ", "
+      , "but the viewer has ", show (ctVersion ct)
+      ]
+    Exit.exitWithStatus Exit.BadUsage
 
--- | This utility is parametric over the test case type, but at run time
--- we have to instantiate the input at a specific type. To achieve this
--- we hide the concrete type `a` behind an existential.
-data ViewableTestCase where
-  TestCase :: (FromJSON a, ToJSON a, Arbitrary a) => a -> ViewableTestCase
+  -- Deterministically regenerate the test case from the seed, exactly
+  -- as the runner does.
+  let Seed seed = rtcSeed rtc
+      AdjustMaxSize adjustMaxSize = ctAdjustMaxSize ct
+      chain0 = unGen (ctGenerator ct) seed $ adjustMaxSize $ maxSize stdArgs
+      tree = makeConformanceShrinkTree ct chain0
+
+  -- The given shrink index is relative to the one already in the test file.
+  let shrinkIndex = rtcShrinkIndex rtc <> fold (optShrinkIndex opts)
+  case Ix.lookup shrinkIndex tree of
+    Nothing -> do
+      hPutStrLn stderr "Descendant does not exist. :("
+      Exit.exitWithStatus Exit.BadUsage
+    Just _ -> pure ()
+
+  let bytes = encodePretty rtc { rtcShrinkIndex = shrinkIndex }
+  case optOutputPath opts of
+    Nothing -> BS.putStr bytes >> putStrLn ""
+    Just oPath -> BS.writeFile oPath bytes
 
 
 
@@ -118,56 +146,4 @@ getOptions args = do
     CompletionInvoked compl -> do
       execCompletion compl nameString >>= putStr
       Exit.exitWithStatus Exit.Success
-
--- | Determine from the program options what type the input test
--- case should be instantiated at, and then read it.
-getInputTestCase
-  :: (MonadError String m, MonadIO m)
-  => Maybe FilePath -> m ViewableTestCase
-getInputTestCase inputPath = do
-  error "Genesis test not yet implemented!" -- readInputTestCase @(GenesisTest ByronBlock (PointSchedule ByronBlock)) -- TODO
-
--- | Read and parse a JSON-encoded test case either
--- from a file or from stdin.
-readInputTestCase
-  :: forall a m. (MonadError String m, MonadIO m)
-  => (ToJSON a, FromJSON a, Arbitrary a)
-  => Proxy a -> Maybe FilePath -> m ViewableTestCase
-readInputTestCase _ inputPath = do
-  input <- liftIO $ maybe BS.getContents BS.readFile inputPath
-  fmap TestCase $ case eitherDecode input of
-    Right ok -> pure (ok :: a)
-    Left err -> throwError $ "Input decoding error: " <> err
-
--- | Analyze the shrink tree of a value of any type that
--- implements `Arbitrary`, `FromJSON`, and `ToJSON`;
--- returns the resulting test case.
-analyzeShrinkTree
-  :: (Monad m)
-  => Mode -> ShrinkIndex -> ViewableTestCase -> ExceptT String m ViewableTestCase
-analyzeShrinkTree mode shrinkIndex (TestCase testCase) = fmap TestCase $
-  case mode of
-    ShowDescendant -> failWith "Descendant does not exist. :(" $
-      lookup shrinkIndex $ arbitraryShrinkTree testCase
-
-writeOutputTestCase
-  :: (MonadIO m) => Maybe FilePath -> ViewableTestCase -> m ()
-writeOutputTestCase outputPath (TestCase testCase) = do
-  let bytes = encodePretty testCase
-  liftIO $ case outputPath of
-    Nothing -> BS.putStr bytes >> putStrLn ""
-    Just oPath -> BS.writeFile oPath bytes
-
-
-
--- Very permissive; given a string, interpret any maximal contiguous
--- substring of digits as a number and all other characters as delimiters.
---   parseShrinkIndex "1,2,34"    == Right path [1,2,34]
---   parseShrinkIndex "1,,2,,,34" == Right path [1,2,34]
---   parseShrinkIndex "1 2 34"    == Right path [1,2,34]
---   parseShrinkIndex "o1w2o34w"  == Right path [1,2,34]
-parseShrinkIndexOption :: String -> Either String ShrinkIndex
-parseShrinkIndexOption =
-  fmap path . traverse readEither . filter (all isDigit) . groupBy bothDigits
-  where bothDigits = on (&&) isDigit
 

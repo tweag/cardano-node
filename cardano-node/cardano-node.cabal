@@ -367,9 +367,10 @@ executable conformance-test-viewer
                       , aeson
                       , aeson-pretty
                       , bytestring
-                      , errors
-                      , mtl
+                      , cardano-protocol-tpraos
                       , optparse-applicative
+                      , ouroboros-consensus:{ouroboros-consensus}
+                      , ouroboros-consensus-cardano
                       , ouroboros-consensus-diffusion:unstable-consensus-conformance-testlib
                       , QuickCheck
 
