@@ -41,16 +41,11 @@ data Options = Options
   { optInputPath    :: Maybe FilePath -- ^ Where to read input (default stdin)
   , optShrinkIndex  :: ShrinkIndex    -- ^ Which shrink of the input to analyze
   , optOutputPath   :: Maybe FilePath -- ^ Where to write output (default stdout)
-  , optTestCaseType :: TestCaseType   -- ^ For testing; specify a test case type
   , optMode         :: Mode
   } deriving (Eq, Show)
 
 data Mode
   = ShowDescendant
-  deriving (Eq, Show)
-
-data TestCaseType
-  = IntTC | StringTC | GenesisTestTC
   deriving (Eq, Show)
 
 options :: ParserInfo Options
@@ -81,13 +76,6 @@ optionParser = Options
         [ metavar "FILE_PATH"
         , help "File path for writing output"
         ]))
-  <*> (option (eitherReader parseTestCaseType)
-    (long "type" <> mconcat
-      [ short 't'
-      , value GenesisTestTC
-      , metavar "TYPE"
-      , help "Which type of test case to parse"
-      ]))
   <*> pure ShowDescendant
 
 
@@ -98,7 +86,7 @@ main = do
   opts <- getOptions args
 
   result <- runExceptT $ do
-    testCase <- getInputTestCase (optTestCaseType opts) (optInputPath opts)
+    testCase <- getInputTestCase $ optInputPath opts
     shrinkResult <- analyzeShrinkTree (optMode opts) (optShrinkIndex opts) testCase
     writeOutputTestCase (optOutputPath opts) shrinkResult
 
@@ -135,12 +123,9 @@ getOptions args = do
 -- case should be instantiated at, and then read it.
 getInputTestCase
   :: (MonadError String m, MonadIO m)
-  => TestCaseType -> Maybe FilePath -> m ViewableTestCase
-getInputTestCase testCaseType inputPath = do
-  case testCaseType of
-    IntTC         -> readInputTestCase (Proxy :: Proxy Int)    inputPath
-    StringTC      -> readInputTestCase (Proxy :: Proxy String) inputPath
-    GenesisTestTC -> error "Genesis test not yet implemented!" -- readInputTestCase @(GenesisTest ByronBlock (PointSchedule ByronBlock)) -- TODO
+  => Maybe FilePath -> m ViewableTestCase
+getInputTestCase inputPath = do
+  error "Genesis test not yet implemented!" -- readInputTestCase @(GenesisTest ByronBlock (PointSchedule ByronBlock)) -- TODO
 
 -- | Read and parse a JSON-encoded test case either
 -- from a file or from stdin.
@@ -186,9 +171,3 @@ parseShrinkIndexOption =
   fmap path . traverse readEither . filter (all isDigit) . groupBy bothDigits
   where bothDigits = on (&&) isDigit
 
-parseTestCaseType :: String -> Either String TestCaseType
-parseTestCaseType symbol = case symbol of
-  "int"     -> Right IntTC
-  "string"  -> Right StringTC
-  "genesis" -> Right GenesisTestTC
-  _ -> Left $ "Unrecognized test case type \"" <> symbol <> "\""
