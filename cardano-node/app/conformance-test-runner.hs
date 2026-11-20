@@ -55,6 +55,7 @@ import           Control.Monad.Trans.Except
 import           Control.Tracer (Tracer (..), nullTracer, traceWith)
 import           Data.Aeson (Value, eitherDecodeFileStrict, encodeFile, object, (.=))
 import           Data.Foldable
+import           Data.Functor ((<&>))
 import qualified Data.List.NonEmpty as NonEmpty
 import           Data.Map (Map)
 import qualified Data.Map as M
@@ -142,23 +143,43 @@ tryContinueIndex upd f ix = case upd ix of
   Nothing -> ShrinkNoMore $ f ix
   Just ix' -> ContinueShrinkingWith ix'
 
--- | Update a possibly absent 'ShrinkIndex' according to the 'TestResult'
--- and signal if shrinking should proceed.
--- POSTCONDITION: Any 'ShrinkIndex' within a 'ContinuationIndex'
--- corresponds to a node on the given 'ShrinkTree'.
+-- | Update a 'ShrinkIndex' according to the 'TestResult' and signal if
+-- shrinking should proceed. The index under test is @base <> rel@, where
+-- @base@ is the shrink index stored in the test file and @rel@ is the index
+-- given on the command line.
+-- POSTCONDITION: A 'ContinueShrinkingWith' index is relative to @base@; a
+-- 'ShrinkNoMore' index is absolute.
 indexUpdate :: TestResult
             -> ShrinkTree a
-            -> ShrinkIndex
+            -> ShrinkIndex -- ^ Base index (from the test file).
+            -> ShrinkIndex -- ^ Index relative to the base.
             -> ContinuationIndex
-indexUpdate res tree ix = case res of
+indexUpdate res tree base rel = absolutize $ case res of
   TestSuccess
-    -- A (global) test pass.
-    | ix == mempty -> ShrinkNoMore mempty
+    -- A (global) test pass at the base.
+    | rel == mempty -> ShrinkNoMore mempty
     -- A (local) test pass, i.e. shrunk input is not a property counterexample.
     -- If sibling nodes have been exhausted, rollback to the parent index.
-    | otherwise -> tryContinueIndex (Ix.succ tree) (fold . Ix.parent) ix
+    | otherwise -> tryContinueIndex (relative Ix.succ) (fold . Ix.parent) rel
   -- When the test fails, try to stretch.
-  TestFailure -> tryContinueIndex (Ix.stretch tree) id ix
+  TestFailure -> tryContinueIndex (relative Ix.stretch) id rel
+ where
+  -- Lift a tree operation on absolute indices to one on indices relative to
+  -- the base. 'Ix.succ' and 'Ix.stretch' only modify the tail of a non-empty
+  -- @rel@ (or extend it), so their results always lie within the base's
+  -- subtree.
+  relative f r = f tree (base <> r) <&> \ix ->
+    case Ix.stripPrefix base ix of
+      Just r' -> r'
+      Nothing -> error $ mconcat
+        [ "indexUpdate: impossible! "
+        , show ix
+        , " escaped the subtree at "
+        , show base
+        ]
+  absolutize = \case
+    ShrinkNoMore r -> ShrinkNoMore $ base <> r
+    cont -> cont
 
 buildPeerMap :: SimPeerPort -> PointSchedule blk -> Map PeerId PortNumber
 buildPeerMap firstPort = M.fromList . flip zip [getSimPeerPort firstPort ..] . getPeerIds . psSchedule
@@ -243,7 +264,12 @@ main = flip handleStateViewUnavailable (do
       inputIndex = optShrinkIndex opts
   -- Note that both no index and the empty index must
   -- return the original chain. See [NOTE: shrink-index-properties]
-  chain <- case Ix.lookup (fold inputIndex) tree of
+
+  -- The test file may already carry a shrink index ('rtcShrinkIndex'); the
+  -- command-line @inputIndex@ is relative to it.
+  let baseIndex = rtcShrinkIndex rtc
+      relIndex = fold inputIndex
+  chain <- case Ix.lookup (baseIndex <> relIndex) tree of
     Nothing -> do
       hPutStrLn stderr "Incorrect shrink index"
       exitWithStatus BadUsage
@@ -260,7 +286,7 @@ main = flip handleStateViewUnavailable (do
   case res of
     Left _ -> exitWithStatus InternalError
     Right testRes -> do
-      mightContinueShrinking <- case indexUpdate testRes tree (fold inputIndex) of
+      mightContinueShrinking <- case indexUpdate testRes tree baseIndex relIndex of
         ContinueShrinkingWith ix -> do
           print ix
           pure $ S.singleton ContinueShrinking
