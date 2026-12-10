@@ -11,10 +11,10 @@ import           Data.Aeson (encode)
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import           Data.Foldable (find, traverse_)
 import           Options.Applicative (CompletionResult (execCompletion), Parser, ParserInfo,
-                   ParserResult (CompletionInvoked, Failure, Success), argument, command,
+                   ParserResult (CompletionInvoked, Failure, Success), argument, auto, command,
                    defaultPrefs, eitherReader, execParserPure, fullDesc, header, help, helper,
                    info, long, metavar, optional, option, progDesc, renderFailure,
-                   strOption, subparser, (<**>))
+                   showDefault, strOption, value, subparser, (<**>))
 import           System.Environment (getArgs)
 import           System.Exit (exitFailure, exitSuccess)
 import           System.IO (hPutStrLn, stderr)
@@ -37,6 +37,7 @@ data Command
 data GenerateOpts = GenerateOpts
   { genSeed   :: Maybe Seed
   , genOutput :: Maybe FilePath
+  , genSize   :: Int
   , genKey    :: All.TestKey
   }
 
@@ -61,6 +62,14 @@ generateP = GenerateOpts
           , metavar "FILE"
           , help "Output file"
           ]))
+  <*> option auto
+        (mconcat
+          [ long "size"
+          , metavar "SIZE"
+          , value 100
+          , showDefault
+          , help "Size parameter for test case generation"
+          ])
   <*> argument (eitherReader parseKey)
         (mconcat
           [ metavar "CLASS"
@@ -116,7 +125,7 @@ main = do
     Generate opts -> do
       let key = genKey opts
           ct = getTest $ at (All.testSuite @TestBlock) key
-          size = 100
+          size = genSize opts
       seed <- case genSeed opts of
         Just s -> do
           generatorAccepts ct size s >>= \case
