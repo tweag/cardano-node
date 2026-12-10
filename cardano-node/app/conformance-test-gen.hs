@@ -113,6 +113,7 @@ main = do
             { rtcTestKey = key
             , rtcTestVersion = ctVersion ct
             , rtcShrinkIndex = mempty
+            , rtcSize = 100
             , rtcSeed = seed
             }
       maybe BSL.putStrLn BSL.writeFile (genOutput opts) $ encode rtc
