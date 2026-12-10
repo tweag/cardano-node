@@ -379,7 +379,9 @@ executable conformance-test-gen
   build-depends:        base
                       , aeson
                       , bytestring
+                      , mtl
                       , optparse-applicative
+                      , transformers
                       , QuickCheck
                       , ouroboros-consensus:unstable-consensus-testlib
                       , ouroboros-consensus-diffusion:unstable-consensus-conformance-testlib

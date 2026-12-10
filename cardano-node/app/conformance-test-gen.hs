@@ -1,7 +1,12 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE TypeApplications #-}
 
 module Main (main) where
 
+import           Control.Applicative (asum)
+import           Control.Monad (guard)
+import           Control.Monad.Trans (lift)
+import           Control.Monad.Trans.Maybe (MaybeT(..), runMaybeT)
 import           Data.Aeson (encode)
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import           Data.Foldable (find, traverse_)
@@ -15,12 +20,15 @@ import           System.Exit (exitFailure, exitSuccess)
 import           System.IO (hPutStrLn, stderr)
 import           Text.Read (readMaybe)
 
-import           Test.Consensus.Genesis.Setup (ConformanceTest (..))
+import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
 import           Test.Consensus.Genesis.TestSuite (at, getTest, keyName, suiteKeys)
 import qualified Test.Consensus.Genesis.TestSuite.All as All
 import           Test.Consensus.Serialize (ReifiedTestCase (..), Seed (..))
+import           Test.QuickCheck.Exception (isDiscard)
+import           Test.QuickCheck.Gen (unGen)
 import           Test.QuickCheck.Random (newQCGen)
 import           Test.Util.TestBlock (TestBlock)
+import           Control.Exception (SomeException, evaluate, throwIO, try)
 
 data Command
   = ListClasses
@@ -106,17 +114,70 @@ main = do
   case cmd of
     ListClasses -> traverse_ (putStrLn . keyName) allKeys
     Generate opts -> do
-      seed <- maybe (fmap Seed newQCGen) pure $ genSeed opts
       let key = genKey opts
           ct = getTest $ at (All.testSuite @TestBlock) key
-          rtc = ReifiedTestCase
+          size = 100
+      seed <- case genSeed opts of
+        Just s -> do
+          generatorAccepts ct size s >>= \case
+            True -> pure s
+            False -> do
+              hPutStrLn stderr $ unwords
+                [ "The generator for"
+                , keyName key
+                , "discards explicitly-given seed"
+                , show s
+                ]
+              exitFailure
+        Nothing -> findSeed ct size
+      let rtc = ReifiedTestCase
             { rtcTestKey = key
             , rtcTestVersion = ctVersion ct
             , rtcShrinkIndex = mempty
-            , rtcSize = 100
+            , rtcSize = size
             , rtcSeed = seed
             }
       maybe BSL.putStrLn BSL.writeFile (genOutput opts) $ encode rtc
+
+
+-- | Find a seed that isn't discarded by the given test.
+findSeed
+  :: ConformanceTest TestBlock
+  -> Int  -- ^ Size parameter
+  -> IO Seed
+findSeed ct size = do
+  let maxAttempts = 1000
+
+  res <-
+    runMaybeT $ asum $ replicate maxAttempts $ do
+      candidate <- lift $ fmap Seed newQCGen
+      guard =<< lift (generatorAccepts ct size candidate)
+      pure candidate
+
+  case res of
+    Just seed -> pure seed
+    Nothing -> do
+      hPutStrLn stderr $ unwords
+        [ "No accepted seed found after"
+        , show maxAttempts
+        , "attempts."
+        ]
+      exitFailure
+
+
+-- | Whether the test's generator produces a test case for the given seed,
+-- rather than calling QuickCheck's 'discard'.
+generatorAccepts :: ConformanceTest TestBlock -> Int -> Seed -> IO Bool
+generatorAccepts ct size (Seed seed) = do
+  let AdjustMaxSize adjustMaxSize = ctAdjustMaxSize ct
+  res <- try @SomeException $ evaluate $
+           unGen (ctGenerator ct) seed $
+             adjustMaxSize size
+  case res of
+    Right _ -> pure True
+    Left e
+      | isDiscard e -> pure False
+      | otherwise -> throwIO e
 
 allKeys :: [All.TestKey]
 allKeys = suiteKeys $ All.testSuite @TestBlock
