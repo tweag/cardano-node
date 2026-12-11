@@ -6,6 +6,7 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -22,7 +23,8 @@ import           Cardano.Node.Protocol.Cardano (mkCardanoProtocolParams)
 import           Cardano.Node.Run ()
 import           Cardano.Node.Types (ConfigYamlFilePath (..), NodeProtocolConfiguration (..))
 import           Cardano.Protocol.Crypto (StandardCrypto)
-import           Ouroboros.Consensus.Block (GetHeader (getHeader), Header)
+import           Ouroboros.Consensus.Block (GetHeader (getHeader), Header, blockPoint)
+import           Data.Ord (comparing)
 import           Ouroboros.Consensus.Cardano (CardanoBlock)
 import           IssueTestBlock ()
 import           Ouroboros.Consensus.Cardano.Node (CardanoProtocolParams, protocolInfoCardano)
@@ -39,10 +41,9 @@ import           Ouroboros.Consensus.Node.Run (SerialiseNodeToNodeConstraints)
 import           Ouroboros.Consensus.Storage.ChainDB.API (ChainDB (ChainDB, getCurrentChain))
 import           Ouroboros.Consensus.Util.IOLike (MonadAsync (async, uninterruptibleCancel),
                    MonadCatch (try), MonadDelay (threadDelay), MonadSTM (atomically, retry),
-                   SomeException, Time (Time), newTVarIO, readTVar)
-import           Ouroboros.Network.AnchoredFragment (AnchoredFragment)
+                   SomeException, newTVarIO, readTVar)
 import qualified Ouroboros.Network.AnchoredFragment as AF
-import           Ouroboros.Network.Block (Tip (Tip, TipGenesis), castTip, getTipPoint)
+import           Ouroboros.Network.Block (Tip (Tip, TipGenesis))
 import           Ouroboros.Network.PeerSelection.LedgerPeers (RelayAccessPoint (..))
 import           Ouroboros.Network.PeerSelection.RelayAccessPoint (PortNumber)
 import           Ouroboros.Network.Util.ShowProxy (ShowProxy)
@@ -52,8 +53,9 @@ import           Control.Monad (unless)
 import           Control.Monad.Trans.Class (lift)
 import           Control.Monad.Trans.Except
 import           Control.Tracer (Tracer (..), nullTracer, traceWith)
-import           Data.Aeson (Value, encodeFile, object, (.=))
+import           Data.Aeson (Value, eitherDecodeFileStrict, encodeFile, object, (.=))
 import           Data.Foldable
+import           Data.Functor ((<&>))
 import qualified Data.List.NonEmpty as NonEmpty
 import           Data.Map (Map)
 import qualified Data.Map as M
@@ -67,9 +69,12 @@ import           Options
 import           System.Environment (getArgs)
 import           System.IO (hPutStrLn, stderr)
 
-import           Test.Consensus.BlockTree (BlockTree (..), BlockTreeBranch (..), onTrunk,
-                   prettyBlockTree)
+import           Test.Consensus.BlockTree (prettyBlockTree)
+import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
 import           Test.Consensus.Genesis.Setup.GenChains
+import           Test.Consensus.Genesis.TestSuite (at, getTest)
+import qualified Test.Consensus.Genesis.TestSuite.All as All
+import           Test.Consensus.Serialize (ReifiedTestCase (..), Seed (..))
 import           Test.Consensus.OrphanInstances ()
 import           Test.Consensus.PeerSimulator.Config ()
 import           Test.Consensus.PeerSimulator.NodeLifecycle
@@ -79,16 +84,23 @@ import           Test.Consensus.PeerSimulator.Run
 import           Test.Consensus.PeerSimulator.StateView
 import           Test.Consensus.PeerSimulator.Trace
 import           Test.Consensus.PointSchedule
-import           Test.Consensus.PointSchedule.Peers (PeerId (..), getPeerIds, peersOnlyHonest)
-import           Test.Consensus.PointSchedule.SinglePeer (SchedulePoint (..), scheduleBlockPoint,
-                   scheduleHeaderPoint, scheduleTipPoint)
-import           Test.QuickCheck (generate)
+import           Test.Consensus.PointSchedule.Peers (PeerId (..), getPeerIds)
+import           Test.QuickCheck (Args (..), Property, isSuccess,
+                   quickCheckWithResult, stdArgs)
+import           Test.QuickCheck.Gen (unGen)
 
 import           ExitCodes
 import           Query
 import           Server (run)
+import           StateViewUnavailable (handleStateViewUnavailable,
+                   makeConformanceShrinkTree)
 import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
-import           Test.Consensus.Genesis.ShrinkIndex (ShrinkIndex, ShrinkTree, makeShrinkTree)
+import           Test.Consensus.Genesis.ShrinkIndex (ShrinkIndex, ShrinkTree)
+
+-- | Required by 'All.testSuite'. Blocks are ordered by their point
+-- (slot, then hash), which is consistent with block identity.
+instance Ord (CardanoBlock StandardCrypto) where
+  compare = comparing blockPoint
 
 instance HasPointScheduleTestParams (CardanoBlock StandardCrypto) where
   data ProtocolInfoArgs (CardanoBlock StandardCrypto) = CardanoInfoArgs (CardanoProtocolParams StandardCrypto)
@@ -101,19 +113,6 @@ instance HasPointScheduleTestParams (CardanoBlock StandardCrypto) where
     withExceptT show $ mkCardanoProtocolParams
       byronConfig shelleyConfig alonzoConfig conwayConfig hardforkConfig checkpointsConfig Nothing
   getChunkInfoFromTopLevelConfig = nodeImmutableDbChunkInfo . topLevelConfigStorage
-
--- | Dummy shrinker for all 'GenesisTest'.
---
--- NOTE: Shrinkers for 'GenesisTests' are allowed to inspect the output value
--- (the resulting 'StateView') to increase their expressivity.
--- It is argued that this makes sense if the “run” phase is particularly
--- expensive. See:
--- ouroboros-consensus/ouroboros-consensus/src/unstable-testlib/Test/Util/QuickCheck.hs
---
--- However, this considerations seem to not apply in this setting as
--- such a state view is derived from protocol messages.
-shrinkGenesisTest :: GenesisTestFull blk -> [GenesisTestFull blk]
-shrinkGenesisTest _ = []
 
 data TestResult = TestSuccess | TestFailure deriving (Eq, Ord, Show, Enum, Bounded)
 
@@ -144,23 +143,43 @@ tryContinueIndex upd f ix = case upd ix of
   Nothing -> ShrinkNoMore $ f ix
   Just ix' -> ContinueShrinkingWith ix'
 
--- | Update a possibly absent 'ShrinkIndex' according to the 'TestResult'
--- and signal if shrinking should proceed.
--- POSTCONDITION: Any 'ShrinkIndex' within a 'ContinuationIndex'
--- corresponds to a node on the given 'ShrinkTree'.
+-- | Update a 'ShrinkIndex' according to the 'TestResult' and signal if
+-- shrinking should proceed. The index under test is @base <> rel@, where
+-- @base@ is the shrink index stored in the test file and @rel@ is the index
+-- given on the command line.
+-- POSTCONDITION: A 'ContinueShrinkingWith' index is relative to @base@; a
+-- 'ShrinkNoMore' index is absolute.
 indexUpdate :: TestResult
             -> ShrinkTree a
-            -> ShrinkIndex
+            -> ShrinkIndex -- ^ Base index (from the test file).
+            -> ShrinkIndex -- ^ Index relative to the base.
             -> ContinuationIndex
-indexUpdate res tree ix = case res of
+indexUpdate res tree base rel = absolutize $ case res of
   TestSuccess
-    -- A (global) test pass.
-    | ix == mempty -> ShrinkNoMore mempty
+    -- A (global) test pass at the base.
+    | rel == mempty -> ShrinkNoMore mempty
     -- A (local) test pass, i.e. shrunk input is not a property counterexample.
     -- If sibling nodes have been exhausted, rollback to the parent index.
-    | otherwise -> tryContinueIndex (Ix.succ tree) (fold . Ix.parent) ix
+    | otherwise -> tryContinueIndex (relative Ix.succ) (fold . Ix.parent) rel
   -- When the test fails, try to stretch.
-  TestFailure -> tryContinueIndex (Ix.stretch tree) id ix
+  TestFailure -> tryContinueIndex (relative Ix.stretch) id rel
+ where
+  -- Lift a tree operation on absolute indices to one on indices relative to
+  -- the base. 'Ix.succ' and 'Ix.stretch' only modify the tail of a non-empty
+  -- @rel@ (or extend it), so their results always lie within the base's
+  -- subtree.
+  relative f r = f tree (base <> r) <&> \ix ->
+    case Ix.stripPrefix base ix of
+      Just r' -> r'
+      Nothing -> error $ mconcat
+        [ "indexUpdate: impossible! "
+        , show ix
+        , " escaped the subtree at "
+        , show base
+        ]
+  absolutize = \case
+    ShrinkNoMore r -> ShrinkNoMore $ base <> r
+    cont -> cont
 
 buildPeerMap :: SimPeerPort -> PointSchedule blk -> Map PeerId PortNumber
 buildPeerMap firstPort = M.fromList . flip zip [getSimPeerPort firstPort ..] . getPeerIds . psSchedule
@@ -207,22 +226,50 @@ makeTopology ports = object
   num_peers = length ports
 
 main :: IO ()
-main = do
+main = flip handleStateViewUnavailable (do
+    hPutStrLn stderr "The test's shrinker inspected the StateView, which is unavailable"
+    exitWithStatus InternalError) $ do
   args <- getArgs
   opts <- parseOptions args
 
-  -- TODO: The test should be parsed from `optTestFile`, but its chain and acceptance
-  -- criteria are hard coded for convenience until the @testgen@ utility is implemented.
-  -- Generate a random RollBack test chain.
-  chain0 <- generate $ do
-    gt <- genChains $ pure 1
-    pure $ gt {gtSchedule = rollbackSchedule 1 $ gtBlockTree gt}
+  rtc <- eitherDecodeFileStrict @(ReifiedTestCase All.TestKey) (optTestFile opts) >>= \case
+    Left err -> do
+      hPutStrLn stderr $ "Failed to parse test file: " <> err
+      exitWithStatus BadUsage
+    Right rtc' -> pure rtc'
 
-  let tree = makeShrinkTree shrinkGenesisTest chain0
+  let ct = getTest $ at All.testSuite $ rtcTestKey rtc
+
+  -- The seed only reproduces the intended test case if the generator hasn't
+  -- changed since the test file was produced.
+  unless (rtcTestVersion rtc == ctVersion ct) $ do
+    hPutStrLn stderr $ mconcat
+      [ "Test version mismatch for "
+      , show $ rtcTestKey rtc
+      , ": test file has "
+      , show $ rtcTestVersion rtc
+      , ", but the runner has "
+      , show $ ctVersion ct
+      , ". Try generating a new test file."
+      ]
+    exitWithStatus BadUsage
+
+  -- Deterministically generate the test case from the serialized seed, using
+  -- the test's adjustment of QuickCheck's default maximum size.
+  let Seed seed = rtcSeed rtc
+      AdjustMaxSize adjustMaxSize = ctAdjustMaxSize ct
+      chain0 = unGen (ctGenerator ct) seed $ adjustMaxSize $ rtcSize rtc
+
+  let tree = makeConformanceShrinkTree ct chain0
       inputIndex = optShrinkIndex opts
   -- Note that both no index and the empty index must
   -- return the original chain. See [NOTE: shrink-index-properties]
-  chain <- case Ix.lookup (fold inputIndex) tree of
+
+  -- The test file may already carry a shrink index ('rtcShrinkIndex'); the
+  -- command-line @inputIndex@ is relative to it.
+  let baseIndex = rtcShrinkIndex rtc
+      relIndex = fold inputIndex
+  chain <- case Ix.lookup (baseIndex <> relIndex) tree of
     Nothing -> do
       hPutStrLn stderr "Incorrect shrink index"
       exitWithStatus BadUsage
@@ -234,11 +281,12 @@ main = do
         (optNutPort opts)
         (optSimPeerPort opts)
         (optOutputTopologyFile opts)
+        (ctProperty ct)
         chain
   case res of
     Left _ -> exitWithStatus InternalError
     Right testRes -> do
-      mightContinueShrinking <- case indexUpdate testRes tree (fold inputIndex) of
+      mightContinueShrinking <- case indexUpdate testRes tree baseIndex relIndex of
         ContinueShrinkingWith ix -> do
           print ix
           pure $ S.singleton ContinueShrinking
@@ -250,11 +298,12 @@ main = do
           let isGlobalSuccess =
                 testRes == TestSuccess &&
                  (isNothing inputIndex || inputIndex == Just mempty)
-          case (optMinimalTestOutput opts, not isGlobalSuccess, Ix.lookup ix tree) of
-            -- TODO: Encoding is commented out for now because
-            -- the test file format is not available yet.
-            (Just minimalTestFilePath, True, Just chain') -> pure () -- encodeFile minimalTestFilePath chain'
-            (Nothing, True, Just chain') -> pure () -- print $ encode chain'
+          case (not isGlobalSuccess, Ix.lookup ix tree) of
+            (True, Just minimalChain) -> do
+              putStrLn "Minimal counterexample:"
+              putStrLn $ unlines $ prettyBlockTree $ gtBlockTree minimalChain
+              for_ (optMinimalTestOutput opts) $ \minimalTestFilePath ->
+                encodeFile minimalTestFilePath $ rtc { rtcShrinkIndex = ix }
             _ -> pure ()
           pure mempty
       exitWithStatus . Flags $ testResultToFlag testRes <> mightContinueShrinking
@@ -276,9 +325,10 @@ runServer ::
   => NutPort  -- ^ Node-to-node TCP port of the node under test
   -> SimPeerPort  -- ^ Starting port for simulated peers
   -> FilePath  -- ^ File path to output the generated topology file
-  -> GenesisTest blk (PointSchedule blk)
+  -> (GenesisTestFull blk -> StateView blk -> Property)  -- ^ Test property
+  -> GenesisTestFull blk
   -> IO TestResult
-runServer nutPort firstPort outputTopologyPath (GenesisTest {gtSchedule, gtSecurityParam, gtForecastRange, gtGenesisWindow, gtBlockTree}) = do
+runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule, gtSecurityParam, gtForecastRange, gtGenesisWindow, gtBlockTree}) = do
   let peerMap = buildPeerMap firstPort gtSchedule
 
   -- Print out the generated block tree so that the person running the test
@@ -375,7 +425,7 @@ runServer nutPort firstPort outputTopologyPath (GenesisTest {gtSchedule, gtSecur
   -- Finally, build a 'StateView' we can use to evaluate the test's acceptance
   -- criteria.
   results <- svtGetPeerSimulatorResults stateViewTracers
-  let _sv = StateView
+  let sv = StateView
         { svSelectedChain = AF.mapAnchoredFragment getHeader selectedChain
         , svPeerSimulatorResults = results
         , svTipBlock = Just $ either (error "selected chain is empty") id $ AF.head selectedChain
@@ -391,43 +441,6 @@ runServer nutPort firstPort outputTopologyPath (GenesisTest {gtSchedule, gtSecur
   -- Kill all of the simulated peers.
   for_ peerServers $ uninterruptibleCancel . snd
 
-  -- Return the test's acceptance criteria.
-
-  -- This should be parsed out of the test file parameter and computed from
-  -- the 'StateView', but is currently hard coded for convenience.
-  pure . boolToTestResult $ not . onTrunk gtBlockTree $ getTipPoint $ castTip tip
-
---------------------------------------------------------------------------------
--- The remainder of this file is copied from the ouroboros-consensus
--- PeerSimulator RollBack test, because it's not yet convenient to import it.
-
--- | A schedule that advertises all the points of the trunk up until the nth
--- block after the intersection, then switches to the first alternative
--- chain of the given block tree.
---
--- PRECONDITION: Block tree with at least one alternative chain.
--- NOTE: This function is currently used to hard code the test case generation,
--- which is not part of the @test-runner@ functionality.
--- TODO: Make sure to handle the previous precondition appropriately when
--- implementing @testgen@.
-rollbackSchedule :: AF.HasHeader blk => Int -> BlockTree blk -> PointSchedule blk
-rollbackSchedule n blockTree =
-    let branch = case btBranches blockTree of
-          [b] -> b
-          _   -> error "The block tree must have exactly one alternative branch"
-        trunkSuffix = AF.takeOldest n (btbTrunkSuffix branch)
-        schedulePoints = concat
-          [ banalSchedulePoints (btbPrefix branch)
-          , banalSchedulePoints trunkSuffix
-          , banalSchedulePoints (btbSuffix branch)
-          ]
-    in PointSchedule {
-         psSchedule = peersOnlyHonest $ zip (map (Time . (/30)) [0..]) schedulePoints,
-         psStartOrder = [],
-         psMinEndTime = Time 0
-       }
-  where
-    banalSchedulePoints :: AnchoredFragment blk -> [SchedulePoint blk]
-    banalSchedulePoints = concatMap banalSchedulePoints' . AF.toOldestFirst
-    banalSchedulePoints' :: blk -> [SchedulePoint blk]
-    banalSchedulePoints' block = [scheduleTipPoint block, scheduleHeaderPoint block, scheduleBlockPoint block]
+  -- Evaluate the test's acceptance criteria.
+  qcRes <- quickCheckWithResult stdArgs {maxSuccess = 1, chatty = False} $ prop gt sv
+  pure . boolToTestResult $ isSuccess qcRes
