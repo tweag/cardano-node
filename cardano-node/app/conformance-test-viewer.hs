@@ -112,9 +112,13 @@ main = flip handleStateViewUnavailable (do
 
   unless (rtcTestVersion rtc == ctVersion ct) $ do
     hPutStrLn stderr $ mconcat
-      [ "Test version mismatch for ", show (rtcTestKey rtc), ": "
-      , "test file has ", show (rtcTestVersion rtc), ", "
-      , "but the viewer has ", show (ctVersion ct)
+      [ "Test version mismatch for "
+      , show $ rtcTestKey rtc
+      , ": test file has "
+      , show $ rtcTestVersion rtc
+      , ", but the viewer has "
+      , show $ ctVersion ct
+      , ". Try generating a new test file."
       ]
     Exit.exitWithStatus Exit.BadUsage
 
