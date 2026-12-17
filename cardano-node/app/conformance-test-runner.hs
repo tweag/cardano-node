@@ -42,6 +42,7 @@ import           Ouroboros.Consensus.Storage.ChainDB.API (ChainDB (ChainDB, getC
 import           Ouroboros.Consensus.Util.IOLike (MonadAsync (async, uninterruptibleCancel),
                    MonadCatch (try), MonadDelay (threadDelay), MonadSTM (atomically, retry),
                    SomeException, newTVarIO, readTVar)
+import           Control.Exception (displayException)
 import qualified Ouroboros.Network.AnchoredFragment as AF
 import           Ouroboros.Network.Block (Tip (Tip, TipGenesis))
 import           Ouroboros.Network.PeerSelection.LedgerPeers (RelayAccessPoint (..))
@@ -284,7 +285,9 @@ main = flip handleStateViewUnavailable (do
         (ctProperty ct)
         chain
   case res of
-    Left _ -> exitWithStatus InternalError
+    Left err -> do
+      hPutStrLn stderr $ "conformance-test-runner: internal error: " <> displayException err
+      exitWithStatus InternalError
     Right testRes -> do
       mightContinueShrinking <- case indexUpdate testRes tree baseIndex relIndex of
         ContinueShrinkingWith ix -> do
