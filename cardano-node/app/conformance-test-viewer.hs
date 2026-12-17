@@ -103,7 +103,7 @@ main = flip handleStateViewUnavailable (do
   input <- maybe BS.getContents BS.readFile $ optInputPath opts
   rtc <- case eitherDecode @(ReifiedTestCase All.TestKey) input of
     Left err -> do
-      hPutStrLn stderr $ "Failed to parse test file: " <> err
+      hPutStrLn stderr $ "Failed to parse input test: " <> err
       Exit.exitWithStatus Exit.BadUsage
     Right rtc' -> pure rtc'
 
