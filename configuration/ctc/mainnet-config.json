@@ -24,6 +24,7 @@
   "Protocol": "Cardano",
   "RequiresNetworkMagic": "RequiresMagic",
   "ShelleyGenesisFile": "shelley-genesis.json",
+  "TestShelleyInitialNonce": "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210",
   "TraceAcceptPolicy": true,
   "TraceBlockFetchClient": false,
   "TraceBlockFetchDecisions": false,
