@@ -307,11 +307,11 @@ library conformance-testlib
                         Server
                         IssueTestBlock
                         NodeConfig
+                        Quiescence
   build-depends:        base
-                      , QuickCheck
                       , aeson
-                      , async
                       , directory
+                      , nothunks
                       , bytestring
                       , cardano-crypto-class
                       , cardano-ledger-alonzo
