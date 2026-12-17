@@ -122,7 +122,7 @@ main = flip handleStateViewUnavailable (do
   -- as the runner does.
   let Seed seed = rtcSeed rtc
       AdjustMaxSize adjustMaxSize = ctAdjustMaxSize ct
-      chain0 = unGen (ctGenerator ct) seed $ adjustMaxSize $ maxSize stdArgs
+      chain0 = unGen (ctGenerator ct) seed $ adjustMaxSize $ rtcSize rtc
       tree = makeConformanceShrinkTree ct chain0
 
   -- The given shrink index is relative to the one already in the test file.
