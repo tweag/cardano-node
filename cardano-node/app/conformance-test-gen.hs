@@ -22,7 +22,7 @@ import           Text.Read (readMaybe)
 
 import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
 import           Test.Consensus.Genesis.TestSuite (at, getTest, keyName, suiteKeys)
-import qualified Test.Consensus.Genesis.TestSuite.All as All
+import qualified Test.Consensus.PeerSimulator.Tests.Rollback as All
 import           Test.Consensus.Serialize (ReifiedTestCase (..), Seed (..))
 import           Test.QuickCheck.Exception (isDiscard)
 import           Test.QuickCheck.Gen (unGen)
@@ -151,7 +151,7 @@ main = do
 
 -- | Find a seed that isn't discarded by the given test.
 findSeed
-  :: ConformanceTest TestBlock
+  :: ConformanceTest TestBlock ()
   -> Int  -- ^ Size parameter
   -> IO Seed
 findSeed ct size = do
@@ -176,7 +176,7 @@ findSeed ct size = do
 
 -- | Whether the test's generator produces a test case for the given seed,
 -- rather than calling QuickCheck's 'discard'.
-generatorAccepts :: ConformanceTest TestBlock -> Int -> Seed -> IO Bool
+generatorAccepts :: ConformanceTest TestBlock () -> Int -> Seed -> IO Bool
 generatorAccepts ct size (Seed seed) = do
   let AdjustMaxSize adjustMaxSize = ctAdjustMaxSize ct
   res <- try @SomeException $ evaluate $

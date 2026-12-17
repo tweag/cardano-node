@@ -380,6 +380,7 @@ executable conformance-test-gen
   hs-source-dirs:       app
   main-is:              conformance-test-gen.hs
   build-depends:        base
+                      , cardano-node:conformance-testlib
                       , aeson
                       , bytestring
                       , mtl

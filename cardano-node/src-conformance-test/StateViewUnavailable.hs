@@ -26,7 +26,7 @@ instance Exception StateViewUnavailable
 -- case. Forcing the 'StateView' given to the shrinker throws
 -- 'StateViewUnavailable'.
 makeConformanceShrinkTree
-  :: ConformanceTest blk
+  :: ConformanceTest blk t
   -> GenesisTestFull blk
   -> ShrinkTree (GenesisTestFull blk)
 makeConformanceShrinkTree ct =

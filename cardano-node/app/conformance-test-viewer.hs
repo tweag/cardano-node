@@ -35,7 +35,7 @@ import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTe
 import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
 import           Test.Consensus.Genesis.ShrinkIndex (ShrinkIndex, path)
 import           Test.Consensus.Genesis.TestSuite (at, getTest)
-import qualified Test.Consensus.Genesis.TestSuite.All as All
+import qualified Test.Consensus.PeerSimulator.Tests.Rollback as All
 import           Test.Consensus.OrphanInstances ()
 import           Test.Consensus.PointSchedule (GenesisTest (..), GenesisTestFull,
                    PointSchedule (..))
@@ -106,7 +106,7 @@ main = flip handleStateViewUnavailable (do
       Exit.exitWithStatus Exit.BadUsage
     Right rtc' -> pure rtc'
 
-  let ct :: ConformanceTest (CardanoBlock StandardCrypto)
+  let ct :: ConformanceTest (CardanoBlock StandardCrypto) ()
       ct = getTest $ at All.testSuite (rtcTestKey rtc)
 
   unless (rtcTestVersion rtc == ctVersion ct) $ do

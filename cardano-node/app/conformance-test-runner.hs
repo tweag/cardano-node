@@ -76,7 +76,7 @@ import           Test.Consensus.BlockTree (prettyBlockTree)
 import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
 import           Test.Consensus.Genesis.Setup.GenChains
 import           Test.Consensus.Genesis.TestSuite (at, getTest)
-import qualified Test.Consensus.Genesis.TestSuite.All as All
+import qualified Test.Consensus.PeerSimulator.Tests.Rollback as All
 import           Test.Consensus.Serialize (ReifiedTestCase (..), Seed (..))
 import           Test.Consensus.OrphanInstances ()
 import           Test.Consensus.PeerSimulator.Config ()
@@ -330,7 +330,7 @@ runServer ::
   => NutPort  -- ^ Node-to-node TCP port of the node under test
   -> SimPeerPort  -- ^ Starting port for simulated peers
   -> FilePath  -- ^ File path to output the generated topology file
-  -> (GenesisTestFull blk -> StateView blk -> Property)  -- ^ Test property
+  -> (GenesisTestFull blk -> StateView blk () -> Property)  -- ^ Test property
   -> GenesisTestFull blk
   -> IO TestResult
 runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule, gtSecurityParam, gtForecastRange, gtGenesisWindow, gtBlockTree}) = do
@@ -400,7 +400,7 @@ runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule,
             , lirActive = mempty
             }
 
-  (_, stateViewTracers) <- runScheduler
+  _ <- runScheduler
     (Tracer $ traceWith nullTracer . TraceSchedulerEvent)
     (cschcMap (psrHandles peerSim))
     gtSchedule
@@ -437,19 +437,12 @@ runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule,
           blocks M.! tipHash
 
   -- Finally, build a 'StateView' we can use to evaluate the test's acceptance
-  -- criteria.
-  results <- svtGetPeerSimulatorResults stateViewTracers
+  -- criteria. We can't observe the internals of a black-box NUT, so we
+  -- instantiate them to '()'.
   let sv = StateView
         { svSelectedChain = AF.mapAnchoredFragment getHeader selectedChain
-        , svPeerSimulatorResults = results
         , svTipBlock = Just $ either (error "selected chain is empty") id $ AF.head selectedChain
-        , svTrace =
-            -- 'svTrace' is a trace of what the NUT actually did. Such a thing
-            -- makes sense when we observing the internal state of
-            -- @cardano-node@ (like the tests were originally designed for),
-            -- but much less sense for alternative, black-box implementations.
-            -- Thankfully, almost no tests actually inspect this field.
-            error "conformance-test can't inspect svTrace"
+        , svInternals = ()
         }
 
   -- Kill all of the simulated peers.
