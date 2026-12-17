@@ -306,9 +306,12 @@ library conformance-testlib
                         Query
                         Server
                         IssueTestBlock
+                        NodeConfig
   build-depends:        base
                       , QuickCheck
                       , aeson
+                      , async
+                      , directory
                       , bytestring
                       , cardano-crypto-class
                       , cardano-ledger-alonzo

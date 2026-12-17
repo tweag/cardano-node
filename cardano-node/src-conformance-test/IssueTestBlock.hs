@@ -7,7 +7,7 @@
 {-# LANGUAGE TypeSynonymInstances #-}
 {-# OPTIONS_GHC -fno-warn-orphans #-}
 
-module IssueTestBlock () where
+module IssueTestBlock (ctcConfigDir) where
 
 import           Cardano.Crypto.Hash as Hash
 import           Cardano.Crypto.KES as KES
@@ -17,6 +17,7 @@ import           Cardano.Ledger.BaseTypes
 import           Cardano.Ledger.Keys hiding (hashVerKeyVRF)
 import           Cardano.Ledger.Shelley.API hiding (hashVerKeyVRF)
 import           Cardano.Ledger.Shelley.Core
+import           Cardano.Node.Configuration.POM
 import           Cardano.Node.Protocol.Shelley
 import           Cardano.Node.Types hiding (GenesisHash)
 import           Cardano.Protocol.Crypto
@@ -31,12 +32,20 @@ import           Ouroboros.Consensus.Shelley.Node.Common (ShelleyLeaderCredentia
 import           Ouroboros.Consensus.Shelley.Protocol.Praos ()
 
 import           Control.Monad.Trans.Except
+import qualified Data.Aeson as Aeson
+import           Data.Maybe (fromMaybe)
+import           Data.Monoid (getLast)
 import           System.FilePath ((</>))
 
 import           Test.Cardano.Ledger.Shelley.Utils (mkCertifiedVRF)
 
 import           Test.Consensus.Genesis.Setup.GenChains (IssueTestBlock (..))
 
+
+-- | Template configuration for conformance tests.
+-- TODO(isovector): Use real command line configuration for these paths.
+ctcConfigDir :: FilePath
+ctcConfigDir = "./configuration/ctc"
 
 -- | Data required for issuing cardano blocks.
 data CardanoBlockCtx = CardanoBlockCtx
@@ -49,24 +58,23 @@ data CardanoBlockCtx = CardanoBlockCtx
 instance IssueTestBlock (CardanoBlock StandardCrypto) where
   type TestBlockContext (CardanoBlock StandardCrypto) = CardanoBlockCtx
   getTestBlockContext _ = do
-    -- TODO(isovector): Use real command line configuration for these paths.
-    let prefix = "./configuration/ctc"
-        hardcodedPaths = ProtocolFilepaths
+    let hardcodedPaths = ProtocolFilepaths
           { byronCertFile        = Nothing
           , byronKeyFile         = Nothing
-          , shelleyKESFile       = Just $ prefix </> "delegate-keys/delegate1/kes.skey"
-          , shelleyVRFFile       = Just $ prefix </> "delegate-keys/delegate1/vrf.skey"
-          , shelleyCertFile      = Just $ prefix </> "delegate-keys/delegate1/opcert.cert"
+          , shelleyKESFile       = Just $ ctcConfigDir </> "delegate-keys/delegate1/kes.skey"
+          , shelleyVRFFile       = Just $ ctcConfigDir </> "delegate-keys/delegate1/vrf.skey"
+          , shelleyCertFile      = Just $ ctcConfigDir </> "delegate-keys/delegate1/opcert.cert"
           , shelleyBulkCredsFile = Nothing
           }
     Right (creds:_) <- runExceptT $ readLeaderCredentials $ Just hardcodedPaths
-    -- Compute the initial epoch nonce the same way cardano-node does:
-    -- it's the hash of the shelley genesis file.
-    Right (_, genesisHash) <- runExceptT $
-      readGenesis (GenesisFile $ prefix </> "shelley-genesis.json") Nothing
+    -- Use the same fixed initial nonce as the node under test.
+    Right cfg <- Aeson.eitherDecodeFileStrict' $ ctcConfigDir </> "mainnet-config.json"
     pure $ CardanoBlockCtx
       { cbcCredentials = creds
-      , cbcEpochNonce = genesisHashToPraosNonce genesisHash
+      , cbcEpochNonce = genesisHashToPraosNonce $ fromMaybe (error "IssueTestBlock: unable to get the TestShelleyInitialNonce - is it set?") $ do
+          NodeProtocolConfigurationCardano _ shelley _ _ _ _
+            <- getLast $ pncProtocolConfig cfg
+          npcTestShelleyInitialNonce shelley
       }
   issueFirstBlock ctx fork slot =
     makeCardanoBlock ctx (Just fork) 0 slot Nothing
