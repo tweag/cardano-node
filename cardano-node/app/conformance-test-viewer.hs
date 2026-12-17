@@ -42,7 +42,6 @@ import           Test.Consensus.PointSchedule (GenesisTest (..), GenesisTestFull
 import           Test.Consensus.PointSchedule.Peers (Peer (..), peersList)
 import           Test.Consensus.PointSchedule.SinglePeer (SchedulePoint (..))
 import           Test.Consensus.Serialize (ReifiedTestCase (..), Seed (..))
-import           Test.QuickCheck (Args (..), stdArgs)
 import           Test.QuickCheck.Gen (unGen)
 
 -- | Required by 'All.testSuite'. Duplicated from @conformance-test-runner@.
