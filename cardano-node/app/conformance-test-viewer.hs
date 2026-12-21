@@ -28,8 +28,6 @@ import           Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
 
 import           IssueTestBlock ()
 
-import           StateViewUnavailable (handleStateViewUnavailable,
-                   makeConformanceShrinkTree)
 import           Test.Consensus.BlockTree (prettyBlockTree)
 import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
 import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
@@ -93,9 +91,7 @@ optionParser = Options
 
 
 main :: IO ()
-main = flip handleStateViewUnavailable (do
-    hPutStrLn stderr "The test's shrinker inspected the StateView, which is unavailable"
-    Exit.exitWithStatus Exit.InternalError) $ do
+main = do
   args <- getArgs
   opts <- getOptions args
 
@@ -126,7 +122,7 @@ main = flip handleStateViewUnavailable (do
   let Seed seed = rtcSeed rtc
       AdjustMaxSize adjustMaxSize = ctAdjustMaxSize ct
       chain0 = unGen (ctGenerator ct) seed $ adjustMaxSize $ rtcSize rtc
-      tree = makeConformanceShrinkTree ct chain0
+      tree = Ix.makeShrinkTree (ctShrinker ct) chain0
 
   -- The given shrink index is relative to the one already in the test file.
   let shrinkIndex = rtcShrinkIndex rtc <> fold (optShrinkIndex opts)

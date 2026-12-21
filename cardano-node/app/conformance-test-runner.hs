@@ -95,8 +95,6 @@ import           Test.QuickCheck.Gen (unGen)
 import           ExitCodes
 import           Query
 import           Server (run)
-import           StateViewUnavailable (handleStateViewUnavailable,
-                   makeConformanceShrinkTree)
 import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
 import           Test.Consensus.Genesis.ShrinkIndex (ShrinkIndex, ShrinkTree)
 
@@ -229,9 +227,7 @@ makeTopology ports = object
   num_peers = length ports
 
 main :: IO ()
-main = flip handleStateViewUnavailable (do
-    hPutStrLn stderr "The test's shrinker inspected the StateView, which is unavailable"
-    exitWithStatus InternalError) $ do
+main = do
   args <- getArgs
   opts <- parseOptions args
 
@@ -263,7 +259,7 @@ main = flip handleStateViewUnavailable (do
       AdjustMaxSize adjustMaxSize = ctAdjustMaxSize ct
       chain0 = unGen (ctGenerator ct) seed $ adjustMaxSize $ rtcSize rtc
 
-  let tree = makeConformanceShrinkTree ct chain0
+  let tree = Ix.makeShrinkTree (ctShrinker ct) chain0
       inputIndex = optShrinkIndex opts
   -- Note that both no index and the empty index must
   -- return the original chain. See [NOTE: shrink-index-properties]
