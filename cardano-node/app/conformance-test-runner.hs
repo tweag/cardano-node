@@ -30,6 +30,8 @@ import           IssueTestBlock ()
 import           Ouroboros.Consensus.Cardano.Node (CardanoProtocolParams, protocolInfoCardano)
 import           Ouroboros.Consensus.Config (topLevelConfigBlock, topLevelConfigCodec,
                    topLevelConfigStorage)
+import           Ouroboros.Consensus.Config.SecurityParam (SecurityParam (..))
+import           Cardano.Ledger.BaseTypes (unNonZero)
 import           Ouroboros.Consensus.Config.SupportsNode (ConfigSupportsNode, getNetworkMagic)
 import           Ouroboros.Consensus.Ledger.SupportsProtocol (LedgerSupportsProtocol)
 import           Ouroboros.Consensus.MiniProtocol.ChainSync.Client.State
@@ -419,8 +421,17 @@ runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule,
   -- Reconstruct the "selected chain" that the NUT ended up on. We can do this
   -- as an oracle, because we know what the block tree was. Thus, we can just
   -- check the NUT's tip against every possible branch in the tree.
+  --
+  -- 'deforestBlockTree' yields fragments anchored at genesis, but test
+  -- properties interpret the anchor of 'svSelectedChain' as the NUT's
+  -- immutable tip (cf. 'getCurrentChain'). We cannot observe the immutable
+  -- tip of a black-box node, so we reconstruct it per the ChainDB invariant:
+  -- the current chain holds (at most) the newest @k@ blocks, and is anchored
+  -- at the immutable tip.
   let blocks = deforestBlockTree gtBlockTree
-      selectedChain = blocks M.! tipHash
+      selectedChain =
+        AF.anchorNewest (unNonZero $ maxRollbacks gtSecurityParam) $
+          blocks M.! tipHash
 
   -- Finally, build a 'StateView' we can use to evaluate the test's acceptance
   -- criteria.

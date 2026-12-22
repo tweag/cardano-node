@@ -344,6 +344,7 @@ executable conformance-test-runner
   build-depends:        base
                       , QuickCheck
                       , aeson
+                      , cardano-ledger-core
                       , cardano-node:{cardano-node, conformance-testlib}
                       , cardano-protocol-tpraos
                       , containers
