@@ -8,7 +8,7 @@
 , workbench-runner
 , workbenchDevMode ? false
 ##
-, withHoogle ? true
+, withHoogle ? false
 }:
 
 with lib;
@@ -95,52 +95,52 @@ project.shellFor {
 
   # These programs will be available inside the nix-shell.
   nativeBuildInputs = with pkgs; with haskellPackages; with cardanoNodePackages; [
-    db-analyser
-    cardano-cli.passthru.noGitRev
-    pkgs.graphviz
-    graphmod
-    jq
-    weeder
-    nix
+    # db-analyser
+    # cardano-cli.passthru.noGitRev
+    # pkgs.graphviz
+    # graphmod
+    # jq
+    # weeder
+    # nix
     (pkgs.pkg-config or pkgconfig)
-    pkgs.profiteur
-    profiterole
-    ghc-prof-flamegraph
-    sqlite-interactive
-    tmux
-    pkgs.cairo
-    pkgs.dyff
-    pkgs.git
-    pkgs.hlint
-    pkgs.moreutils
-    pkgs.time
-    pkgs.util-linux
-    workbench-runner.workbench-interactive-start
-    workbench-runner.workbench-interactive-stop
-    workbench-runner.workbench-interactive-restart
+    # pkgs.profiteur
+    # profiterole
+    # ghc-prof-flamegraph
+    # sqlite-interactive
+    # tmux
+    # pkgs.cairo
+    # pkgs.dyff
+    # pkgs.git
+    # pkgs.hlint
+    # pkgs.moreutils
+    # pkgs.time
+    # pkgs.util-linux
+    # workbench-runner.workbench-interactive-start
+    # workbench-runner.workbench-interactive-stop
+    # workbench-runner.workbench-interactive-restart
   ]
   # Backend dependent packages take precedence.
   ++ workbench-runner.backend.extraShellPkgs
   ++ [
       # Publish
-      bench-data-publish
+      # bench-data-publish
       # Debugging
-      postgresql
+      # postgresql
       # Performance report generation
-      em
+      # em
   ]
   ++ lib.optional haveGlibcLocales pkgs.glibcLocales
   ## Cabal run flag
   # Include the packages (defined in `lib-cabal.sh`) or the tools to build them.
   ++ lib.optionals ( workbench-runner.backend.useCabalRun) [
        cabal-install
-       ghcid
+       # ghcid
        haskellBuildUtils
        pkgs.cabal-plan
      ]
   ++ lib.optionals (!workbench-runner.backend.useCabalRun) [
        cardano-node.passthru.noGitRev
-       cardano-profile
+       # cardano-profile
        cardano-topology
        cardano-tracer
        locli
