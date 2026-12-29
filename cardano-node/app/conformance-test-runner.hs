@@ -72,11 +72,11 @@ import           Options
 import           System.Environment (getArgs)
 import           System.IO (hPutStrLn, stderr)
 
+import qualified AllTests as All
 import           Test.Consensus.BlockTree (prettyBlockTree)
 import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
 import           Test.Consensus.Genesis.Setup.GenChains
 import           Test.Consensus.Genesis.TestSuite (at, getTest)
-import qualified Test.Consensus.PeerSimulator.Tests.Rollback as All
 import           Test.Consensus.Serialize (ReifiedTestCase (..), Seed (..))
 import           Test.Consensus.OrphanInstances ()
 import           Test.Consensus.PeerSimulator.Config ()

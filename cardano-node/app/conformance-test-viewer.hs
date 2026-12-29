@@ -28,12 +28,12 @@ import           Ouroboros.Consensus.Shelley.Ledger.SupportsProtocol ()
 
 import           IssueTestBlock ()
 
+import qualified AllTests as All
 import           Test.Consensus.BlockTree (prettyBlockTree)
 import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
 import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
 import           Test.Consensus.Genesis.ShrinkIndex (ShrinkIndex, path)
 import           Test.Consensus.Genesis.TestSuite (at, getTest)
-import qualified Test.Consensus.PeerSimulator.Tests.Rollback as All
 import           Test.Consensus.OrphanInstances ()
 import           Test.Consensus.PointSchedule (GenesisTest (..), GenesisTestFull,
                    PointSchedule (..))

@@ -20,9 +20,9 @@ import           System.Exit (exitFailure, exitSuccess)
 import           System.IO (hPutStrLn, stderr)
 import           Text.Read (readMaybe)
 
+import qualified AllTests as All
 import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
 import           Test.Consensus.Genesis.TestSuite (at, getTest, keyName, suiteKeys)
-import qualified Test.Consensus.PeerSimulator.Tests.Rollback as All
 import           Test.Consensus.Serialize (ReifiedTestCase (..), Seed (..))
 import           Test.QuickCheck.Exception (isDiscard)
 import           Test.QuickCheck.Gen (unGen)

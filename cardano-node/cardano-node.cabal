@@ -299,7 +299,8 @@ test-suite cardano-node-test
 library conformance-testlib
   import:               project-config
   hs-source-dirs:       src-conformance-test
-  exposed-modules:      ExitCodes
+  exposed-modules:      AllTests
+                        ExitCodes
                         MiniProtocols
                         Options
                         Query
@@ -307,6 +308,7 @@ library conformance-testlib
                         IssueTestBlock
   build-depends:        base
                       , QuickCheck
+                      , aeson
                       , bytestring
                       , cardano-crypto-class
                       , cardano-ledger-alonzo
