@@ -43,20 +43,20 @@ let
 
         # These programs will be available inside the nix-shell.
         nativeBuildInputs = with pkgs.pkgsBuildBuild; [
-          alejandra
+          # alejandra
           lmdb
           nix-prefetch-git
           pkg-config
-          hlint
-          ghcid
-          haskell-language-server
+          # hlint
+          # ghcid
+          # haskell-language-server
           cabal
-          actionlint
-          shellcheck
-          stylish-haskell
+          # actionlint
+          # shellcheck
+          # stylish-haskell
         ];
 
-        withHoogle = true;
+        withHoogle = false;
       };
 
 
