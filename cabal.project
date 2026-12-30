@@ -35,8 +35,8 @@ packages:
 
 source-repository-package
     type: git
-    tag: 54d2af9d0d3f06f38dc2f94324d36137abb8d0c6
-    --sha256: sha256-gooNtrdr8+vNYNbABq+MCvaNfNzwveT/SrMSDLT6Jl4=
+    tag: 7b36d4abdae5391a5dd0057df1c0432a70186bda
+    --sha256: sha256-oMdQ6p1Rr5wbk7zXvVi4wsKgrd0PpHi18ilI6iuc4+E=
     location: https://github.com/tweag/ouroboros-consensus-testing.git
     subdir: ouroboros-consensus ouroboros-consensus-diffusion ouroboros-consensus-cardano
 

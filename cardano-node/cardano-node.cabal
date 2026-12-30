@@ -299,15 +299,16 @@ test-suite cardano-node-test
 library conformance-testlib
   import:               project-config
   hs-source-dirs:       src-conformance-test
-  exposed-modules:      ExitCodes
+  exposed-modules:      AllTests
+                        ExitCodes
                         MiniProtocols
                         Options
                         Query
                         Server
                         IssueTestBlock
-                        StateViewUnavailable
   build-depends:        base
                       , QuickCheck
+                      , aeson
                       , bytestring
                       , cardano-crypto-class
                       , cardano-ledger-alonzo
@@ -380,6 +381,7 @@ executable conformance-test-gen
   hs-source-dirs:       app
   main-is:              conformance-test-gen.hs
   build-depends:        base
+                      , cardano-node:conformance-testlib
                       , aeson
                       , bytestring
                       , mtl

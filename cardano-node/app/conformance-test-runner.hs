@@ -72,11 +72,11 @@ import           Options
 import           System.Environment (getArgs)
 import           System.IO (hPutStrLn, stderr)
 
+import qualified AllTests as All
 import           Test.Consensus.BlockTree (prettyBlockTree)
 import           Test.Consensus.Genesis.Setup (AdjustMaxSize (..), ConformanceTest (..))
 import           Test.Consensus.Genesis.Setup.GenChains
 import           Test.Consensus.Genesis.TestSuite (at, getTest)
-import qualified Test.Consensus.Genesis.TestSuite.All as All
 import           Test.Consensus.Serialize (ReifiedTestCase (..), Seed (..))
 import           Test.Consensus.OrphanInstances ()
 import           Test.Consensus.PeerSimulator.Config ()
@@ -95,8 +95,6 @@ import           Test.QuickCheck.Gen (unGen)
 import           ExitCodes
 import           Query
 import           Server (run)
-import           StateViewUnavailable (handleStateViewUnavailable,
-                   makeConformanceShrinkTree)
 import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
 import           Test.Consensus.Genesis.ShrinkIndex (ShrinkIndex, ShrinkTree)
 
@@ -229,9 +227,7 @@ makeTopology ports = object
   num_peers = length ports
 
 main :: IO ()
-main = flip handleStateViewUnavailable (do
-    hPutStrLn stderr "The test's shrinker inspected the StateView, which is unavailable"
-    exitWithStatus InternalError) $ do
+main = do
   args <- getArgs
   opts <- parseOptions args
 
@@ -263,7 +259,7 @@ main = flip handleStateViewUnavailable (do
       AdjustMaxSize adjustMaxSize = ctAdjustMaxSize ct
       chain0 = unGen (ctGenerator ct) seed $ adjustMaxSize $ rtcSize rtc
 
-  let tree = makeConformanceShrinkTree ct chain0
+  let tree = Ix.makeShrinkTree (ctShrinker ct) chain0
       inputIndex = optShrinkIndex opts
   -- Note that both no index and the empty index must
   -- return the original chain. See [NOTE: shrink-index-properties]
@@ -330,7 +326,7 @@ runServer ::
   => NutPort  -- ^ Node-to-node TCP port of the node under test
   -> SimPeerPort  -- ^ Starting port for simulated peers
   -> FilePath  -- ^ File path to output the generated topology file
-  -> (GenesisTestFull blk -> StateView blk -> Property)  -- ^ Test property
+  -> (GenesisTestFull blk -> StateView blk () -> Property)  -- ^ Test property
   -> GenesisTestFull blk
   -> IO TestResult
 runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule, gtSecurityParam, gtForecastRange, gtGenesisWindow, gtBlockTree}) = do
@@ -400,7 +396,7 @@ runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule,
             , lirActive = mempty
             }
 
-  (_, stateViewTracers) <- runScheduler
+  _ <- runScheduler
     (Tracer $ traceWith nullTracer . TraceSchedulerEvent)
     (cschcMap (psrHandles peerSim))
     gtSchedule
@@ -437,19 +433,12 @@ runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule,
           blocks M.! tipHash
 
   -- Finally, build a 'StateView' we can use to evaluate the test's acceptance
-  -- criteria.
-  results <- svtGetPeerSimulatorResults stateViewTracers
+  -- criteria. We can't observe the internals of a black-box NUT, so we
+  -- instantiate them to '()'.
   let sv = StateView
         { svSelectedChain = AF.mapAnchoredFragment getHeader selectedChain
-        , svPeerSimulatorResults = results
         , svTipBlock = Just $ either (error "selected chain is empty") id $ AF.head selectedChain
-        , svTrace =
-            -- 'svTrace' is a trace of what the NUT actually did. Such a thing
-            -- makes sense when we observing the internal state of
-            -- @cardano-node@ (like the tests were originally designed for),
-            -- but much less sense for alternative, black-box implementations.
-            -- Thankfully, almost no tests actually inspect this field.
-            error "conformance-test can't inspect svTrace"
+        , svInternals = ()
         }
 
   -- Kill all of the simulated peers.
