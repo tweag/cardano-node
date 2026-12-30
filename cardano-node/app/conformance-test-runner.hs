@@ -375,6 +375,13 @@ runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule,
 
   putStrLn "Connected!"
 
+  queryNutTip <-
+    getRemoteChainTip
+      (topLevelConfigCodec config)
+      (getNetworkMagic $ topLevelConfigBlock config)
+      $ Socket.SockAddrInet (getNutPort nutPort)
+      $ Socket.tupleToHostAddress (127, 0, 0, 1)
+
   -- Build up a fake 'NodeLifecycle' we can pass to the point schedule runner.
   -- We should refactor that code so as to not require this, but this is good
   -- enough for an MVP.
@@ -409,10 +416,7 @@ runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule,
 
   -- Ask the NUT what chain tip it ended up at via node-to-node ChainSync.
   -- Blocks until the tip is received.
-  tip <- getRemoteChainTip
-    (topLevelConfigCodec config)
-    (getNetworkMagic (topLevelConfigBlock config))
-    (Socket.SockAddrInet (getNutPort nutPort) $ Socket.tupleToHostAddress (127, 0, 0, 1))
+  tip <- queryNutTip
   let tipHash = case tip of
         TipGenesis -> error "Genesis point is not a valid tip for the NUT"
         Tip _ h _  -> h
