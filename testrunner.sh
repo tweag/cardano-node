@@ -11,10 +11,12 @@
 # the NUT's chain tip via node-to-node ChainSync on NUT_NTN_PORT once done.
 
 NUT_NTN_PORT=3001
+NUT_CONFIG_DIR=$(mktemp -d)
 
 export LC_ALL=C.UTF-8
 cabal run cardano-node:conformance-test-runner -- \
     --topology-file=/tmp/topology.file \
+    --config-dir="$NUT_CONFIG_DIR" \
     --nut-port="$NUT_NTN_PORT" \
     --port=6000 \
     ./timeout.test &
@@ -33,7 +35,7 @@ cabal run cardano-node:cardano-node -- run \
     --topology=/tmp/topology.file \
     --database-path=$(mktemp -d) \
     --port="$NUT_NTN_PORT" \
-    --config=configuration/ctc/mainnet-config.json & # 1>/dev/null &
+    --config="$NUT_CONFIG_DIR/mainnet-config.json" & # 1>/dev/null &
 NUT_PID=$!
 
 # Wait for test-runner to exit, and capture its exit code.

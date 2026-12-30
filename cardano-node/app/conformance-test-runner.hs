@@ -93,10 +93,11 @@ import           Test.QuickCheck (Args (..), Property, isSuccess,
 import           Test.QuickCheck.Gen (unGen)
 
 import           ExitCodes
+import           NodeConfig (writeNodeConfig)
 import           Query
 import           Server (run)
-import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
 import           Test.Consensus.Genesis.ShrinkIndex (ShrinkIndex, ShrinkTree)
+import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
 
 -- | Required by 'All.testSuite'. Blocks are ordered by their point
 -- (slot, then hash), which is consistent with block identity.
@@ -280,6 +281,7 @@ main = do
         (optNutPort opts)
         (optSimPeerPort opts)
         (optOutputTopologyFile opts)
+        (optOutputConfigDir opts)
         (ctProperty ct)
         chain
   case res of
@@ -326,10 +328,11 @@ runServer ::
   => NutPort  -- ^ Node-to-node TCP port of the node under test
   -> SimPeerPort  -- ^ Starting port for simulated peers
   -> FilePath  -- ^ File path to output the generated topology file
+  -> FilePath  -- ^ Directory to output the node under test's configuration
   -> (GenesisTestFull blk -> StateView blk () -> Property)  -- ^ Test property
   -> GenesisTestFull blk
   -> IO TestResult
-runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule, gtSecurityParam, gtForecastRange, gtGenesisWindow, gtBlockTree}) = do
+runServer nutPort firstPort outputTopologyPath outputConfigDir prop gt@(GenesisTest {gtSchedule, gtSecurityParam, gtForecastRange, gtGenesisWindow, gtBlockTree}) = do
   let peerMap = buildPeerMap firstPort gtSchedule
 
   -- Print out the generated block tree so that the person running the test
@@ -338,6 +341,10 @@ runServer nutPort firstPort outputTopologyPath prop gt@(GenesisTest {gtSchedule,
 
   -- Write out the generated topology file.
   encodeFile outputTopologyPath $ makeTopology peerMap
+
+  -- Write out the node configuration, so that the NUT agrees with the test
+  -- on the security parameter.
+  writeNodeConfig gtSecurityParam outputConfigDir
 
   args <- getProtocolInfoArgs
   let config = pInfoConfig $ mkProtocolInfo gtSecurityParam gtForecastRange gtGenesisWindow args

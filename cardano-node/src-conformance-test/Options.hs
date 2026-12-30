@@ -23,6 +23,7 @@ newtype SimPeerPort = SimPeerPort { getSimPeerPort :: PortNumber }
 data Options = Options
   { optTestFile :: FilePath
   , optOutputTopologyFile :: FilePath
+  , optOutputConfigDir :: FilePath
   , optSimPeerPort :: SimPeerPort
   , optNutPort :: NutPort
   , optMinimalTestOutput :: Maybe FilePath
@@ -56,6 +57,16 @@ optsP = do
         , metavar "FILE_PATH"
         , value "topology.file"
         , help "File path for the testing topology file (JSON)"
+        ]
+
+  optOutputConfigDir <-
+    strOption $
+      mconcat
+        [ long "config-dir"
+        , short 'c'
+        , metavar "DIR"
+        , value "nut-config"
+        , help "Directory to write the node under test's configuration into"
         ]
 
   optSimPeerPort <-
