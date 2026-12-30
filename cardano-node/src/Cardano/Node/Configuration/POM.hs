@@ -561,10 +561,12 @@ instance FromJSON PartialNodeConfiguration where
             (Just _, Just _)   -> fail $ "Specify either ShelleyGenesisFile"
                                       ++ "or GenesisFile, but not both"
         npcShelleyGenesisFileHash <- v .:? "ShelleyGenesisHash"
+        npcTestShelleyInitialNonce <- v .:? "TestShelleyInitialNonce"
 
         pure NodeShelleyProtocolConfiguration {
                npcShelleyGenesisFile
              , npcShelleyGenesisFileHash
+             , npcTestShelleyInitialNonce
              }
 
       parseAlonzoProtocol v = do

@@ -215,6 +215,11 @@ data NodeShelleyProtocolConfiguration =
      NodeShelleyProtocolConfiguration {
        npcShelleyGenesisFile     :: !GenesisFile
      , npcShelleyGenesisFileHash :: !(Maybe GenesisHash)
+     , npcTestShelleyInitialNonce :: !(Maybe GenesisHash)
+       -- ^ For testing purposes only: override the initial Praos nonce,
+       -- which is otherwise derived from the hash of the Shelley genesis
+       -- file. This allows editing the genesis file without invalidating
+       -- pre-generated blocks.
      }
   deriving (Eq, Show)
 

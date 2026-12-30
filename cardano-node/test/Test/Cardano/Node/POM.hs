@@ -70,6 +70,7 @@ testNodeShelleyProtocolConfiguration =
   NodeShelleyProtocolConfiguration
     { npcShelleyGenesisFile     = GenesisFile "dummmy-genesis-file"
     , npcShelleyGenesisFileHash = Nothing
+    , npcTestShelleyInitialNonce = Nothing
     }
 
 testNodeAlonzoProtocolConfiguration :: NodeAlonzoProtocolConfiguration

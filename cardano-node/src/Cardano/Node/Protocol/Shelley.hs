@@ -46,6 +46,7 @@ import           Ouroboros.Consensus.Shelley.Node (Nonce (..), ProtocolParamsShe
 import           Control.Exception (IOException)
 import           Control.Monad
 import qualified Data.Aeson as Aeson
+import           Data.Maybe (fromMaybe)
 import qualified Data.ByteString as BS
 import qualified Data.Text as T
 
@@ -65,7 +66,8 @@ mkSomeConsensusProtocolShelley
   -> ExceptT ShelleyProtocolInstantiationError IO SomeConsensusProtocol
 mkSomeConsensusProtocolShelley NodeShelleyProtocolConfiguration {
                                   npcShelleyGenesisFile,
-                                  npcShelleyGenesisFileHash
+                                  npcShelleyGenesisFileHash,
+                                  npcTestShelleyInitialNonce
                                 }
                           files = do
     (genesis, genesisHash) <- firstExceptT GenesisReadError $
@@ -78,7 +80,8 @@ mkSomeConsensusProtocolShelley NodeShelleyProtocolConfiguration {
     return $ SomeConsensusProtocol Api.ShelleyBlockType $ Api.ProtocolInfoArgsShelley
       genesis
       Consensus.ProtocolParamsShelleyBased {
-        shelleyBasedInitialNonce = genesisHashToPraosNonce genesisHash,
+        shelleyBasedInitialNonce = genesisHashToPraosNonce $
+          fromMaybe genesisHash npcTestShelleyInitialNonce,
         shelleyBasedLeaderCredentials =
             leaderCredentials
       }

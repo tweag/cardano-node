@@ -41,6 +41,7 @@ import           Ouroboros.Consensus.HardFork.Combinator.Condense ()
 import           Prelude
 
 import           Data.Function ((&))
+import           Data.Maybe (fromMaybe)
 
 ------------------------------------------------------------------------------
 -- Real Cardano protocol
@@ -90,7 +91,8 @@ mkCardanoProtocolParams NodeByronProtocolConfiguration {
                            }
                            NodeShelleyProtocolConfiguration {
                              npcShelleyGenesisFile,
-                             npcShelleyGenesisFileHash
+                             npcShelleyGenesisFileHash,
+                             npcTestShelleyInitialNonce
                            }
                            NodeAlonzoProtocolConfiguration {
                              npcAlonzoGenesisFile,
@@ -182,8 +184,9 @@ mkCardanoProtocolParams NodeByronProtocolConfiguration {
         }
       , Consensus.shelleyBasedProtocolParams =
         Consensus.ProtocolParamsShelleyBased {
-          shelleyBasedInitialNonce      = Shelley.genesisHashToPraosNonce
-                                            shelleyGenesisHash,
+          shelleyBasedInitialNonce      = Shelley.genesisHashToPraosNonce $
+                                            fromMaybe shelleyGenesisHash
+                                              npcTestShelleyInitialNonce,
           shelleyBasedLeaderCredentials = shelleyLeaderCredentials
         }
       , Consensus.cardanoProtocolVersion = ProtVer (natVersion @10) 3
