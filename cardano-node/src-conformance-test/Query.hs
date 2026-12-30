@@ -15,13 +15,15 @@ module Query
   ) where
 
 import           Cardano.Node.Run ()
+import           Control.Monad (void)
+import           Data.Function (fix)
 import           Ouroboros.Consensus.Block (CodecConfig, Header, Point, Proxy (Proxy))
 import           Ouroboros.Consensus.Network.NodeToNode (Codecs (..))
 import qualified Ouroboros.Consensus.Network.NodeToNode as Consensus.N2N
 import           Ouroboros.Consensus.Node.NetworkProtocolVersion (SupportedNetworkProtocolVersion)
 import           Ouroboros.Consensus.Node.Run (SerialiseNodeToNodeConstraints)
-import           Ouroboros.Consensus.Util.IOLike (MonadThrow (throwIO))
-import           Ouroboros.Network.Block (Tip)
+import           Ouroboros.Consensus.Util.IOLike (newEmptyMVar, takeMVar, putMVar, async, StrictMVar)
+import           Ouroboros.Network.Block (Tip, StandardHash)
 import           Ouroboros.Network.Driver (runPeer)
 import           Ouroboros.Network.IOManager (withIOManager)
 import           Ouroboros.Network.Magic (NetworkMagic)
@@ -44,72 +46,83 @@ import           Test.Consensus.PeerSimulator.Config ()
 
 import           MiniProtocols (forallVersionsN2N)
 
--- | Query the current chain tip of a remote node via the node-to-node (N2N)
--- ChainSync mini-protocol. Blocks until the tip is received.
---
--- This function replaces an earlier approach based on 'getLocalChainTip' from
--- @cardano-api@, which connected via a Unix domain socket using the
--- node-to-client (N2C) protocol. N2C is an implementation-specific local
--- interface unique to Haskell @cardano-node@; alternative node
--- implementations are not required to expose it. By contrast, N2N ChainSync
--- is mandatory for any node participating in the Cardano peer-to-peer network,
--- making this function work against any conforming implementation.
+-- | Return an 'IO' action which when run, will query the current chain tip of
+-- a remote node via the node-to-node (N2N) ChainSync mini-protocol. The
+-- returned action will block until the tip is received.
 getRemoteChainTip
   :: forall blk.
   ( SerialiseNodeToNodeConstraints blk
   , ShowProxy blk
   , ShowProxy (Header blk)
   , SupportedNetworkProtocolVersion blk
+  , StandardHash blk
   )
   => CodecConfig blk
   -> NetworkMagic
   -> Socket.SockAddr
-  -> IO (Tip blk)
-getRemoteChainTip codecCfg networkMagic nutAddress =
+  -> IO (IO (Tip blk))
+getRemoteChainTip codecCfg networkMagic nutAddress = do
+  sem <- newEmptyMVar
+  res <- newEmptyMVar
   withIOManager $ \iocp -> do
     let sn = Snocket.socketSnocket iocp
-    r <- N2N.connectTo sn N2N.nullNetworkConnectTracers
-           (forallVersionsN2N (Proxy @blk) networkMagic $ \version blockVersion ->
-             let Consensus.N2N.Codecs { cChainSyncCodec } =
-                   Consensus.N2N.defaultCodecs codecCfg blockVersion encodeRemoteAddress decodeRemoteAddress version
-             in OuroborosApplication
-                  [ MiniProtocol
-                      { miniProtocolNum    = N2N.chainSyncMiniProtocolNum
-                      , miniProtocolStart  = Mux.StartEagerly
-                      , miniProtocolLimits = N2N.chainSyncProtocolLimits N2N.defaultMiniProtocolParameters
-                      , miniProtocolRun    = InitiatorProtocolOnly $ MiniProtocolCb $ \_ channel ->
-                          runPeer nullTracer cChainSyncCodec channel
-                            $ chainSyncClientPeer chainSyncGetTip
-                      }
-                  ])
-           Nothing
-           nutAddress
-    case r of
-      Left e          -> throwIO e
-      Right (Left tip) -> pure tip
-      Right (Right _) -> error "getRemoteChainTip: unexpected responder result"
+    void $ async $
+      N2N.connectTo sn N2N.nullNetworkConnectTracers
+        (forallVersionsN2N (Proxy @blk) networkMagic $ \version blockVersion ->
+          let Consensus.N2N.Codecs { cChainSyncCodec } =
+                Consensus.N2N.defaultCodecs codecCfg blockVersion encodeRemoteAddress decodeRemoteAddress version
+          in OuroborosApplication
+              [ MiniProtocol
+                  { miniProtocolNum    = N2N.chainSyncMiniProtocolNum
+                  , miniProtocolStart  = Mux.StartEagerly
+                  , miniProtocolLimits = N2N.chainSyncProtocolLimits N2N.defaultMiniProtocolParameters
+                  , miniProtocolRun    = InitiatorProtocolOnly $ MiniProtocolCb $ \_ channel ->
+                      runPeer nullTracer cChainSyncCodec channel
+                        $ chainSyncClientPeer $ chainSyncGetTip sem res
+                  }
+              ])
+        Nothing
+        nutAddress
+    pure $ do
+      putMVar sem ()
+      takeMVar res
 
--- | A one-shot ChainSync client that returns the server's current chain tip.
---
--- Sends @MsgFindIntersect []@ — an intersection request with an empty point
--- list. Because no intersection with an empty set can exist, the server always
--- replies immediately with @MsgIntersectNotFound tip@, where @tip@ is its
--- current chain tip.
---
--- @MsgFindIntersect []@ is preferred over @MsgRequestNext@ for this purpose
--- because @MsgRequestNext@ asks the server to stream the next block, which may
--- block if the server is already at its tip, and implies we intend to start
--- syncing. @MsgFindIntersect []@ is semantically a pure tip query and
--- guarantees an immediate response regardless of the server's state.
+-- | An online ChainSync client that returns the server's current chain tip.
+-- Fill the @MVar IO ()@ in order to request the current tip, and have it fill
+-- the @MVar IO (Tip blk)@.
 chainSyncGetTip
-  :: ChainSyncClient
+  :: StrictMVar IO ()
+     -- ^ Timing semaphor. Fill with @()@ to perform a query.
+  -> StrictMVar IO (Tip blk)
+     -- ^ Output MVar. Set to the current 'Tip' when the timing semaphor is
+     -- filled.
+  -> ChainSyncClient
        (Header blk)
        (Point blk)
        (Tip blk)
        IO
-       (Tip blk)
-chainSyncGetTip = ChainSyncClient . pure $
-  SendMsgFindIntersect [] ClientStIntersect
-    { recvMsgIntersectFound    = \_ tip -> ChainSyncClient . pure $ SendMsgDone tip
-    , recvMsgIntersectNotFound = ChainSyncClient . pure . SendMsgDone
-    }
+       forever
+chainSyncGetTip sem mvar = ChainSyncClient $ fix $ \loop -> do
+  -- Wait until the semaphor is filled.
+  takeMVar sem
+  let respond tip = ChainSyncClient $ do
+        -- Fill the result with the current tip, and then wait until the next
+        -- semaphor comes in.
+        putMVar mvar tip
+        loop
+  pure $
+    -- Sends @MsgFindIntersect []@ — an intersection request with an empty point
+    -- list. Because no intersection with an empty set can exist, the server always
+    -- replies immediately with @MsgIntersectNotFound tip@, where @tip@ is its
+    -- current chain tip.
+    --
+    -- @MsgFindIntersect []@ is preferred over @MsgRequestNext@ for this purpose
+    -- because @MsgRequestNext@ asks the server to stream the next block, which may
+    -- block if the server is already at its tip, and implies we intend to start
+    -- syncing. @MsgFindIntersect []@ is semantically a pure tip query and
+    -- guarantees an immediate response regardless of the server's state.
+    SendMsgFindIntersect [] ClientStIntersect
+      { recvMsgIntersectFound    = const respond
+      , recvMsgIntersectNotFound = respond
+      }
+
