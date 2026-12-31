@@ -41,8 +41,8 @@ import           Ouroboros.Consensus.Node.InitStorage (nodeImmutableDbChunkInfo)
 import           Ouroboros.Consensus.Node.NetworkProtocolVersion (SupportedNetworkProtocolVersion)
 import           Ouroboros.Consensus.Node.Run (SerialiseNodeToNodeConstraints)
 import           Ouroboros.Consensus.Storage.ChainDB.API (ChainDB (ChainDB, getCurrentChain))
-import           Ouroboros.Consensus.Util.IOLike (MonadAsync (async, uninterruptibleCancel),
-                   MonadCatch (try), MonadDelay (threadDelay), MonadSTM (atomically, retry),
+import           Ouroboros.Consensus.Util.IOLike (async, uninterruptibleCancel,
+                   try, atomically, retry,
                    SomeException, newTVarIO, readTVar)
 import           Control.Exception (displayException)
 import qualified Ouroboros.Network.AnchoredFragment as AF
@@ -52,10 +52,10 @@ import           Ouroboros.Network.PeerSelection.RelayAccessPoint (PortNumber)
 import           Ouroboros.Network.Util.ShowProxy (ShowProxy)
 
 import           Control.Error.Util (hoistEither)
-import           Control.Monad (unless)
+import           Control.Monad (unless, void)
 import           Control.Monad.Trans.Class (lift)
 import           Control.Monad.Trans.Except
-import           Control.Tracer (Tracer (..), nullTracer, traceWith)
+import           Control.Tracer (Tracer (..))
 import           Data.Aeson (Value, eitherDecodeFileStrict, encodeFile, object, (.=))
 import           Data.Foldable
 import           Data.Functor ((<&>))
@@ -85,7 +85,6 @@ import           Test.Consensus.PeerSimulator.Resources (PeerSimulatorResources 
                    makePeerSimulatorResources)
 import           Test.Consensus.PeerSimulator.Run
 import           Test.Consensus.PeerSimulator.StateView
-import           Test.Consensus.PeerSimulator.Trace
 import           Test.Consensus.PointSchedule
 import           Test.Consensus.PointSchedule.Peers (PeerId (..), getPeerIds)
 import           Test.QuickCheck (Args (..), Property, isSuccess,
@@ -96,6 +95,8 @@ import           ExitCodes
 import           NodeConfig (writeNodeConfig)
 import           Query
 import           Server (run)
+import           Quiescence (newQuiescence, quiescenceSchedulerTracer, quiescenceTracer,
+                   waitForQuiescence)
 import           Test.Consensus.Genesis.ShrinkIndex (ShrinkIndex, ShrinkTree)
 import qualified Test.Consensus.Genesis.ShrinkIndex as Ix
 
@@ -351,9 +352,11 @@ runServer nutPort firstPort outputTopologyPath outputConfigDir prop gt@(GenesisT
 
 
   -- Make a new peer simulator, and then for each peer in it, spin up a new
-  -- ChainSync and BlockFetch server.
+  -- ChainSync and BlockFetch server. We observe the servers to know when the
+  -- NUT has finished reacting to each tick (see "Quiescence").
+  quiescence <- newQuiescence
   peerSim <-
-    makePeerSimulatorResources nullTracer gtBlockTree $
+    makePeerSimulatorResources (quiescenceTracer quiescence) gtBlockTree $
       NonEmpty.fromList $ M.keys peerMap
   peerServers <-
     for (zipMaps peerMap $ psrPeers peerSim) $ \(port, res) -> do
@@ -382,6 +385,15 @@ runServer nutPort firstPort outputTopologyPath outputConfigDir prop gt@(GenesisT
 
   putStrLn "Connected!"
 
+  queryNutTip <-
+    getRemoteChainTip
+      (topLevelConfigCodec config)
+      (getNetworkMagic $ topLevelConfigBlock config)
+      $ Socket.SockAddrInet (getNutPort nutPort)
+      $ Socket.tupleToHostAddress (127, 0, 0, 1)
+
+  let settle = waitForQuiescence quiescence queryNutTip
+
   -- Build up a fake 'NodeLifecycle' we can pass to the point schedule runner.
   -- We should refactor that code so as to not require this, but this is good
   -- enough for an MVP.
@@ -393,7 +405,9 @@ runServer nutPort firstPort outputTopologyPath outputConfigDir prop gt@(GenesisT
             { lnChainDb = ChainDB
                 { getCurrentChain = pure $ AF.Empty AF.AnchorGenesis
                 }
-            , lnStateTracer = nullTracer
+              -- The scheduler invokes this after every tick, before
+              -- dispatching the next one: run in lock-step with the NUT.
+            , lnStateTracer = Tracer $ const $ void settle
             , lnStateViewTracers = svts
             , lnCopyToImmDb = pure $ error "lnCopyToImmDb"
             , lnPeers = M.keysSet peerMap
@@ -404,22 +418,15 @@ runServer nutPort firstPort outputTopologyPath outputConfigDir prop gt@(GenesisT
             }
 
   _ <- runScheduler
-    (Tracer $ traceWith nullTracer . TraceSchedulerEvent)
+    (quiescenceSchedulerTracer quiescence)
     (cschcMap (psrHandles peerSim))
     gtSchedule
     (psrPeers peerSim)
     lifecycle
 
-  -- Give the NUT a chance to catch up to all the messages coming from the
-  -- simulated peers.
-  threadDelay 2
-
-  -- Ask the NUT what chain tip it ended up at via node-to-node ChainSync.
-  -- Blocks until the tip is received.
-  tip <- getRemoteChainTip
-    (topLevelConfigCodec config)
-    (getNetworkMagic (topLevelConfigBlock config))
-    (Socket.SockAddrInet (getNutPort nutPort) $ Socket.tupleToHostAddress (127, 0, 0, 1))
+  -- Let the NUT finish reacting to the last tick, then ask it what chain tip
+  -- it ended up at.
+  tip <- settle
   let tipHash = case tip of
         TipGenesis -> error "Genesis point is not a valid tip for the NUT"
         Tip _ h _  -> h
